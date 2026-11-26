@@ -1,6 +1,11 @@
 # Console FPS — 纯控制台第一人称射击小游戏
 
-一个**不依赖任何第三方图形库**的 C++17 小游戏：用光线投射（Raycasting）算法，在终端里渲染出伪 3D 的第一人称视角，类似早期《德军总部 3D》的效果。适合作为 C++ 课程作业、算法演示项目或 GitHub 练手项目。
+一个**不依赖任何第三方图形库**的 C++17 小游戏：用光线投射（Raycasting）算法渲染伪 3D 第一人称视角，类似早期《德军总部 3D》的效果。适合作为 C++ 课程作业、算法演示项目或 GitHub 练手项目。
+
+项目包含两个版本：
+
+- 根目录：控制台字符版，跨平台，纯标准库
+- `graphics/`：Windows 图形窗口版，真正彩色像素贴图，使用 Win32 GDI（仍是 C++，无第三方库）
 
 ## 功能特性
 
@@ -68,6 +73,12 @@ console-fps/
 │   ├── game.cpp     # 游戏逻辑、光线投射渲染、精灵绘制、HUD
 │   ├── input.hpp    # 跨平台输入接口
 │   └── input.cpp    # Windows GetAsyncKeyState / POSIX termios 实现
+├── graphics/        # Windows 图形版（Win32 GDI，彩色贴图）
+│   ├── main.cpp
+│   ├── README.md
+│   ├── preview.bmp
+│   ├── CMakeLists.txt
+│   └── build.bat
 ├── CMakeLists.txt
 ├── Makefile
 ├── build.bat
