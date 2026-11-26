@@ -13,7 +13,17 @@ enum ColorId {
     COLOR_DEFAULT = 0,
     COLOR_WALL_X,
     COLOR_WALL_Y,
+    COLOR_WALL_HI,
+    COLOR_STONE,
+    COLOR_STONE_HI,
+    COLOR_STONE_DARK,
+    COLOR_METAL,
+    COLOR_METAL_HI,
+    COLOR_DOOR,
+    COLOR_DOOR_HI,
     COLOR_FLOOR,
+    COLOR_FLOOR_DARK,
+    COLOR_CEIL,
     COLOR_ENEMY,
     COLOR_HIT,
     COLOR_CROSSHAIR,
@@ -73,6 +83,7 @@ private:
     double m_reloadTimer = 0.0;
     double m_hurtFlash = 0.0;
     double m_hitFlash = 0.0;
+    double m_recoil = 0.0;
     double m_enemyAttackCd = 0.0;
     double m_elapsed = 0.0;
     std::string m_message;
@@ -84,8 +95,11 @@ private:
     void render();
     void present() const;
 
+    void drawFloorCeiling();
     void drawRaycasting();
     void drawSprites();
+    void drawWeapon();
+    void drawMinimap();
     void drawHud();
     void drawOverlay();
     void put(int x, int y, char ch, int color);
@@ -101,6 +115,8 @@ private:
 
     static double clamp(double value, double low, double high);
     static const char* ansi(int color);
+    static char sampleTexture(char wallType, int tx, int ty);
+    static int wallColor(char wallType, char ch, int side);
 };
 
 }  // namespace cfps

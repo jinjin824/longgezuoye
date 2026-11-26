@@ -11,28 +11,29 @@
 namespace cfps {
 namespace {
 
-// 24 x 22 的关卡：'#' 是墙，'.' 是空地。
+// 24 x 22 的关卡。不同字符代表不同墙面贴图：
+//   '#' 砖墙   '%' 石墙   'M' 金属板   'D' 木门   '.' 地面
 const std::vector<std::string> kLevel = {
     "########################",
     "#......................#",
-    "#..####..........####..#",
-    "#..####..........####..#",
+    "#..%%%%..........%%%%..#",
+    "#..%MM%..........%DD%..#",
     "#......................#",
-    "#.......########.......#",
-    "#.......#......#.......#",
-    "#.......#......#.......#",
-    "#.......########.......#",
+    "#.......%%%%%%%%.......#",
+    "#.......%......%.......#",
+    "#.......%..MM..%.......#",
+    "#.......%%%%%%%%.......#",
     "#......................#",
-    "#..####..........####..#",
-    "#..####..........####..#",
+    "#..%%%%..........%%%%..#",
+    "#..%DD%..........%MM%..#",
     "#......................#",
-    "#.......########.......#",
-    "#.......#......#.......#",
-    "#.......#......#.......#",
-    "#.......########.......#",
+    "#.......%%%%%%%%.......#",
+    "#.......%......%.......#",
+    "#.......%..DD..%.......#",
+    "#.......%%%%%%%%.......#",
     "#......................#",
-    "#..####..........####..#",
-    "#..####..........####..#",
+    "#..%%%%..........%%%%..#",
+    "#..%MM%..........%DD%..#",
     "#......................#",
     "########################"
 };
@@ -53,6 +54,7 @@ void Game::reset() {
     m_reloadTimer = 0.0;
     m_hurtFlash = 0.0;
     m_hitFlash = 0.0;
+    m_recoil = 0.0;
     m_enemyAttackCd = 0.0;
     m_elapsed = 0.0;
     m_state = State::Playing;
@@ -110,6 +112,7 @@ void Game::update(double dt) {
     m_shootCd = std::max(0.0, m_shootCd - dt);
     m_hurtFlash = std::max(0.0, m_hurtFlash - dt);
     m_hitFlash = std::max(0.0, m_hitFlash - dt);
+    m_recoil = std::max(0.0, m_recoil - dt);
     m_enemyAttackCd = std::max(0.0, m_enemyAttackCd - dt);
     m_messageTimer = std::max(0.0, m_messageTimer - dt);
 
@@ -199,6 +202,7 @@ void Game::shoot() {
         return;
     }
     --m_ammo;
+    m_recoil = 0.12;
 
     const double dirX = std::cos(m_yaw);
     const double dirY = std::sin(m_yaw);
@@ -249,7 +253,7 @@ bool Game::isWall(double x, double y) const {
     const int my = static_cast<int>(y);
     if (my < 0 || my >= static_cast<int>(m_map.size())) return true;
     if (mx < 0 || mx >= static_cast<int>(m_map[my].size())) return true;
-    return m_map[my][mx] == '#';
+    return m_map[my][mx] != '.';  // 除地面外都视为墙
 }
 
 bool Game::canStand(double x, double y) const {
@@ -296,7 +300,7 @@ Game::RayHit Game::castRay(double ox, double oy, double dx, double dy) const {
             mapX < 0 || mapX >= static_cast<int>(m_map[mapY].size())) {
             return {1e6, side, mapX, mapY};
         }
-        if (m_map[mapY][mapX] == '#') break;
+        if (m_map[mapY][mapX] != '.') break;
     }
 
     const double dist = (side == 0) ? sideX - deltaX : sideY - deltaY;
@@ -317,8 +321,11 @@ void Game::put(int x, int y, char ch, int color) {
 
 void Game::render() {
     std::fill(m_frame.begin(), m_frame.end(), Cell{});
+    drawFloorCeiling();  // 先铺带透视的地板/天花板，墙面随后覆盖
     drawRaycasting();
     drawSprites();
+    drawWeapon();
+    drawMinimap();
 
     // 准星。
     put(kWidth / 2, kViewHeight / 2, '+', COLOR_CROSSHAIR);
@@ -339,36 +346,140 @@ void Game::render() {
     drawOverlay();
 }
 
+void Game::drawFloorCeiling() {
+    const double dirX = std::cos(m_yaw);
+    const double dirY = std::sin(m_yaw);
+    const double planeX = -dirY * 0.66;
+    const double planeY = dirX * 0.66;
+    const double rayX0 = dirX - planeX;
+    const double rayY0 = dirY - planeY;
+    const double rayX1 = dirX + planeX;
+    const double rayY1 = dirY + planeY;
+    const int horizon = kViewHeight / 2;
+    constexpr int tex = 16;
+
+    // 逐行反投影：屏幕下方是地板，上方是天花板。
+    for (int y = 0; y < kViewHeight; ++y) {
+        const bool isFloor = (y > horizon);
+        const int p = isFloor ? (y - horizon) : (horizon - y);
+        if (p == 0) continue;
+
+        const double rowDistance = (0.5 * kViewHeight) / p;
+        const double stepX = rowDistance * (rayX1 - rayX0) / kWidth;
+        const double stepY = rowDistance * (rayY1 - rayY0) / kWidth;
+        double worldX = m_px + rowDistance * rayX0;
+        double worldY = m_py + rowDistance * rayY0;
+
+        for (int x = 0; x < kWidth; ++x) {
+            const int cellX = static_cast<int>(std::floor(worldX));
+            const int cellY = static_cast<int>(std::floor(worldY));
+            const int tx = static_cast<int>((worldX - cellX) * tex);
+            const int ty = static_cast<int>((worldY - cellY) * tex);
+
+            if (isFloor) {
+                char ch = ((cellX + cellY) & 1) ? ':' : '.';
+                if ((tx + ty) % 13 == 0) ch = '+';
+                const int fade = static_cast<int>(clamp(rowDistance * 1.6, 0.0, 6.0));
+                if (fade >= 4) ch = '.';
+                put(x, y, ch, (fade >= 3) ? COLOR_FLOOR_DARK : COLOR_FLOOR);
+            } else {
+                const char ch = ((tx + ty) % 11 < 2) ? ':' : ' ';
+                put(x, y, ch, COLOR_CEIL);
+            }
+            worldX += stepX;
+            worldY += stepY;
+        }
+    }
+}
+
 void Game::drawRaycasting() {
     const double dirX = std::cos(m_yaw);
     const double dirY = std::sin(m_yaw);
     const double planeX = -dirY * 0.66;
     const double planeY = dirX * 0.66;
-    const char shades[] = "#%*+=-:.";
+    constexpr int tex = 16;
 
     for (int x = 0; x < kWidth; ++x) {
         const double cameraX = 2.0 * x / kWidth - 1.0;
-        const RayHit hit = castRay(m_px, m_py, dirX + planeX * cameraX, dirY + planeY * cameraX);
+        const double rayX = dirX + planeX * cameraX;
+        const double rayY = dirY + planeY * cameraX;
+        const RayHit hit = castRay(m_px, m_py, rayX, rayY);
         m_zBuffer[x] = hit.dist;
 
         const int lineHeight = static_cast<int>(kViewHeight / std::max(hit.dist, 0.15));
         const int start = kViewHeight / 2 - lineHeight / 2;
-        const int end = start + lineHeight;
-        const int shade = static_cast<int>(clamp(hit.dist * 1.2, 0.0, 7.0));
-        const char wallChar = shades[shade];
-        const int wallColor = (hit.side == 0) ? COLOR_WALL_X : COLOR_WALL_Y;
 
-        for (int y = 0; y < kViewHeight; ++y) {
-            if (y < start || y > end) {
-                if (y < start) {
-                    put(x, y, ' ', COLOR_DEFAULT);
-                } else {
-                    put(x, y, ((x + y) % 7 == 0) ? ':' : '.', COLOR_FLOOR);
-                }
-            } else {
-                put(x, y, wallChar, wallColor);
-            }
+        // 计算射线打在墙面上的横向位置，用来采样 16x16 程序化贴图。
+        double wallX = (hit.side == 0) ? (m_py + hit.dist * rayY) : (m_px + hit.dist * rayX);
+        wallX -= std::floor(wallX);
+        const int texX = static_cast<int>(clamp(wallX * tex, 0.0, tex - 1.0));
+
+        char wallType = '#';
+        if (hit.mapY >= 0 && hit.mapY < static_cast<int>(m_map.size()) &&
+            hit.mapX >= 0 && hit.mapX < static_cast<int>(m_map[hit.mapY].size())) {
+            wallType = m_map[hit.mapY][hit.mapX];
         }
+
+        const int yBegin = std::max(0, start);
+        const int yEnd = std::min(kViewHeight - 1, start + lineHeight);
+        for (int y = yBegin; y <= yEnd; ++y) {
+            const int texY = static_cast<int>(
+                clamp((y - start) * tex / std::max(lineHeight, 1), 0.0, tex - 1.0));
+            char ch = sampleTexture(wallType, texX, texY);
+            if (ch == ' ') ch = '.';
+            put(x, y, ch, wallColor(wallType, ch, hit.side));
+        }
+    }
+}
+
+char Game::sampleTexture(char wallType, int tx, int ty) {
+    constexpr int tex = 16;
+    tx = static_cast<int>(clamp(tx, 0, tex - 1));
+    ty = static_cast<int>(clamp(ty, 0, tex - 1));
+    switch (wallType) {
+        case '%': {  // 石墙：带裂缝的颗粒噪声
+            const int n = (tx * 7 + ty * 13 + (tx * ty) % 5) % 17;
+            if (ty % 6 == 0 && tx % 5 < 2) return ':';
+            if (n < 3) return '@';
+            if (n < 8) return '#';
+            if (n < 13) return '+';
+            return ':';
+        }
+        case 'M':  // 金属板：铆钉与斜向反光
+            if (tx % 5 == 0 || ty % 8 == 0) return '@';
+            if ((tx + ty) % 7 == 0) return ':';
+            return '+';
+        case 'D':  // 木门：竖木板与把手
+            if (tx < 1 || tx > 14) return '@';
+            if (tx % 3 == 0) return ':';
+            if (ty >= 6 && ty <= 9 && tx >= 11 && tx <= 13) return '@';
+            return '+';
+        case '#':
+        default: {  // 砖墙：错缝砖块
+            if (ty % 5 == 0) return (tx % 8 < 4) ? '@' : '%';
+            const int row = ty / 5;
+            const int offset = (row % 2) ? 4 : 0;
+            const int bx = (tx + offset) % 8;
+            if (bx == 0 || bx == 7) return ':';
+            if (ty % 5 == 1) return '+';
+            return '#';
+        }
+    }
+}
+
+int Game::wallColor(char wallType, char ch, int side) {
+    int level = (ch == '@') ? 3 : (ch == '#') ? 2 : (ch == '+') ? 1 : 0;
+    if (side == 1) level = std::max(0, level - 1);  // 侧面暗一些
+    switch (wallType) {
+        case '%':
+            return (level >= 3) ? COLOR_STONE_HI : (level >= 2) ? COLOR_STONE : COLOR_STONE_DARK;
+        case 'M':
+            return (level >= 2) ? COLOR_METAL_HI : COLOR_METAL;
+        case 'D':
+            return (level >= 2) ? COLOR_DOOR_HI : COLOR_DOOR;
+        case '#':
+        default:
+            return (level >= 3) ? COLOR_WALL_HI : (level >= 2) ? COLOR_WALL_X : COLOR_WALL_Y;
     }
 }
 
@@ -378,12 +489,30 @@ void Game::drawSprites() {
     const double planeX = -dirY * 0.66;
     const double planeY = dirX * 0.66;
     const double invDet = 1.0 / (planeX * dirY - dirX * planeY);
-    static const char kArt[5][6] = {
-        "  O  ",
-        " /|\\ ",
-        "  |  ",
-        " / \\ ",
-        "     "
+    // 两帧 9x9 的行走动画，近看能看出头、眼睛和四肢。
+    static const char kArt[2][9][10] = {
+        {
+            "   .-.   ",
+            "  (o o)  ",
+            " ==\\|/== ",
+            "   /|\\   ",
+            "  / | \\  ",
+            "   / \\   ",
+            "   | |   ",
+            "  /   \\  ",
+            "         "
+        },
+        {
+            "   .-.   ",
+            "  (o o)  ",
+            " ==\\|/== ",
+            "   /|\\   ",
+            "  / | \\  ",
+            "   / \\   ",
+            "  |   |  ",
+            " /     \\ ",
+            "         "
+        }
     };
 
     for (const Enemy& enemy : m_enemies) {
@@ -396,27 +525,111 @@ void Game::drawSprites() {
         if (transformY <= 0.2) continue;  // 在玩家背后
 
         const int screenX = static_cast<int>((kWidth / 2) * (1.0 + transformX / transformY));
-        const int spriteHeight = static_cast<int>(kViewHeight / transformY * 1.15);
-        const int spriteWidth = std::max(3, spriteHeight / 2);
+        const int spriteHeight = static_cast<int>(kViewHeight / transformY * 1.35);
+        const int spriteWidth = std::max(4, spriteHeight);
         const int startY = kViewHeight / 2 - spriteHeight / 2;
         const int startX = screenX - spriteWidth / 2;
+        const int frame = (static_cast<int>(m_elapsed * 4) +
+                           static_cast<int>(enemy.x * 3)) % 2;
         const int color = (enemy.flash > 0.0) ? COLOR_HIT : COLOR_ENEMY;
 
         for (int sy = 0; sy < spriteHeight; ++sy) {
             const int row = startY + sy;
             if (row < 0 || row >= kViewHeight) continue;
-            const int artRow = sy * 5 / spriteHeight;
+            const int artRow = sy * 9 / spriteHeight;
             for (int sx = 0; sx < spriteWidth; ++sx) {
                 const int col = startX + sx;
                 if (col < 0 || col >= kWidth) continue;
                 if (transformY >= m_zBuffer[col]) continue;  // 被墙挡住
 
-                const int artCol = sx * 5 / spriteWidth;
-                const char ch = kArt[artRow][artCol];
+                const int artCol = sx * 9 / spriteWidth;
+                const char ch = kArt[frame][artRow][artCol];
                 if (ch != ' ') put(col, row, ch, color);
             }
         }
+
+        // 敌人头顶的小血条。
+        if (spriteHeight > 4 && startY > 0) {
+            const int barWidth = std::min(6, spriteHeight / 3);
+            const int bx = screenX - barWidth / 2;
+            for (int i = 0; i < barWidth; ++i) {
+                const bool filled = i < barWidth * enemy.hp / kEnemyHp;
+                put(bx + i, startY - 1, filled ? '#' : '.',
+                    filled ? COLOR_HIT : COLOR_STONE_DARK);
+            }
+        }
     }
+}
+
+void Game::drawWeapon() {
+    // 屏幕下方的第一人称武器视图，开火时上抬并出现枪口火焰。
+    const int recoil = (m_recoil > 0.0) ? 1 : 0;
+    const int cx = kWidth / 2;
+    const int baseY = kViewHeight - 6 + recoil;
+
+    for (int x = cx - 2; x <= cx + 2; ++x) put(x, baseY, '=', COLOR_METAL_HI);
+    for (int x = cx - 5; x <= cx + 5; ++x) put(x, baseY + 1, '#', COLOR_METAL);
+    put(cx, baseY + 1, '+', COLOR_HIT);
+    for (int x = cx - 4; x <= cx + 4; ++x) put(x, baseY + 2, '|', COLOR_METAL);
+    put(cx - 1, baseY + 3, '|', COLOR_METAL);
+    put(cx + 1, baseY + 3, '|', COLOR_METAL);
+    for (int x = cx - 3; x <= cx + 3; ++x) {
+        put(x, baseY + 4, (x == cx) ? ':' : '\\', COLOR_STONE_DARK);
+    }
+
+    if (m_recoil > 0.0) {
+        put(cx - 1, baseY - 2, '*', COLOR_DOOR_HI);
+        put(cx, baseY - 3, '@', COLOR_DOOR_HI);
+        put(cx + 1, baseY - 2, '*', COLOR_DOOR_HI);
+    }
+}
+
+void Game::drawMinimap() {
+    const int col0 = kWidth - 16;
+    const int row0 = 1;
+    const int cols = 13;
+    const int rows = 13;
+
+    for (int c = 0; c < cols; ++c) {
+        put(col0 + c, row0, '-', COLOR_HUD);
+        put(col0 + c, row0 + rows - 1, '-', COLOR_HUD);
+    }
+    for (int r = 0; r < rows; ++r) {
+        put(col0, row0 + r, '|', COLOR_HUD);
+        put(col0 + cols - 1, row0 + r, '|', COLOR_HUD);
+    }
+    put(col0, row0, '+', COLOR_HUD);
+    put(col0 + cols - 1, row0, '+', COLOR_HUD);
+    put(col0, row0 + rows - 1, '+', COLOR_HUD);
+    put(col0 + cols - 1, row0 + rows - 1, '+', COLOR_HUD);
+
+    for (int r = 1; r < rows - 1; ++r) {
+        for (int c = 1; c < cols - 1; ++c) {
+            const int mx = (c - 1) * 2;
+            const int my = (r - 1) * 2;
+            char ch = ' ';
+            int color = COLOR_DEFAULT;
+            if (my < static_cast<int>(m_map.size()) &&
+                mx < static_cast<int>(m_map[my].size())) {
+                const char type = m_map[my][mx];
+                if (type != '.') {
+                    ch = type;
+                    color = (type == '#') ? COLOR_WALL_X
+                          : (type == '%') ? COLOR_STONE
+                          : (type == 'M') ? COLOR_METAL : COLOR_DOOR;
+                }
+            }
+            put(col0 + c, row0 + r, ch, color);
+        }
+    }
+
+    for (const Enemy& enemy : m_enemies) {
+        if (enemy.hp <= 0) continue;
+        put(col0 + 1 + static_cast<int>(enemy.x) / 2,
+            row0 + 1 + static_cast<int>(enemy.y) / 2, 'E', COLOR_ENEMY);
+    }
+    put(col0 + 1 + static_cast<int>(m_px) / 2,
+        row0 + 1 + static_cast<int>(m_py) / 2, '@', COLOR_TITLE);
 }
 
 void Game::drawHud() {
@@ -490,14 +703,24 @@ const char* Game::ansi(int color) {
     switch (color) {
         case COLOR_WALL_X:    return "\x1b[36m";
         case COLOR_WALL_Y:    return "\x1b[34m";
+        case COLOR_WALL_HI:   return "\x1b[96m";
+        case COLOR_STONE:     return "\x1b[37m";
+        case COLOR_STONE_HI:  return "\x1b[97m";
+        case COLOR_STONE_DARK:return "\x1b[90m";
+        case COLOR_METAL:     return "\x1b[36m";
+        case COLOR_METAL_HI:  return "\x1b[97m";
+        case COLOR_DOOR:      return "\x1b[33m";
+        case COLOR_DOOR_HI:   return "\x1b[93m";
         case COLOR_FLOOR:     return "\x1b[90m";
-        case COLOR_ENEMY:     return "\x1b[32m";
-        case COLOR_HIT:       return "\x1b[31m";
-        case COLOR_CROSSHAIR: return "\x1b[37m";
-        case COLOR_HUD:       return "\x1b[33m";
+        case COLOR_FLOOR_DARK:return "\x1b[2;90m";
+        case COLOR_CEIL:      return "\x1b[2;37m";
+        case COLOR_ENEMY:     return "\x1b[92m";
+        case COLOR_HIT:       return "\x1b[91m";
+        case COLOR_CROSSHAIR: return "\x1b[97m";
+        case COLOR_HUD:       return "\x1b[93m";
         case COLOR_TEXT:      return "\x1b[37m";
-        case COLOR_TITLE:     return "\x1b[1;37m";
-        case COLOR_BOX:       return "\x1b[35m";
+        case COLOR_TITLE:     return "\x1b[1;97m";
+        case COLOR_BOX:       return "\x1b[95m";
         default:              return "\x1b[0m";
     }
 }
